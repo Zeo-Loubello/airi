@@ -131,16 +131,32 @@ export function createOpenAiSpeechService(deps: OpenAiSpeechServiceDeps) {
         }, routeCtx))
     }
     catch (err) {
+      const failedDurationMs = Date.now() - startedAt
       span.setStatus({ code: SpanStatusCode.ERROR, message: 'TTS router exhausted or unknown model' })
       span.end()
       generationTrace.fail('TTS router exhausted or unknown model')
       recordMetrics({
-        durationMs: Date.now() - startedAt,
+        durationMs: failedDurationMs,
         fluxConsumed: 0,
         model: requestModel,
         provider: routeCtx.provider,
         status: 502,
       })
+      deps.requestLogService.logRequest({
+        userId: input.userId,
+        requestId,
+        sessionId: input.sessionId,
+        traceId: span.spanContext().traceId,
+        source: 'audio.speech',
+        operationKind: 'tts',
+        provider: routeCtx.provider,
+        reason: 'router_exhausted',
+        stream: false,
+        model: requestModel,
+        status: 502,
+        durationMs: failedDurationMs,
+        fluxConsumed: 0,
+      }).catch(err => logger.withError(err).warn('Failed to write llm_request_log row'))
       void deps.productEventService.track({
         userId: input.userId,
         feature: 'tts',
@@ -151,7 +167,7 @@ export function createOpenAiSpeechService(deps: OpenAiSpeechServiceDeps) {
         provider: routeCtx.provider,
         reason: 'router_exhausted',
         metadata: {
-          duration_ms: Date.now() - startedAt,
+          duration_ms: failedDurationMs,
         },
       })
       throw err
@@ -165,6 +181,21 @@ export function createOpenAiSpeechService(deps: OpenAiSpeechServiceDeps) {
       span.end()
       generationTrace.fail(`Gateway ${response.status}`)
       recordMetrics({ model: requestModel, status: response.status, provider: routeCtx.provider, durationMs, fluxConsumed: 0 })
+      deps.requestLogService.logRequest({
+        userId: input.userId,
+        requestId,
+        sessionId: input.sessionId,
+        traceId: span.spanContext().traceId,
+        source: 'audio.speech',
+        operationKind: 'tts',
+        provider: routeCtx.provider,
+        reason: 'upstream_error',
+        stream: false,
+        model: requestModel,
+        status: response.status,
+        durationMs,
+        fluxConsumed: 0,
+      }).catch(err => logger.withError(err).warn('Failed to write llm_request_log row'))
       void deps.productEventService.track({
         userId: input.userId,
         feature: 'tts',
@@ -230,6 +261,13 @@ export function createOpenAiSpeechService(deps: OpenAiSpeechServiceDeps) {
     })
     deps.requestLogService.logRequest({
       userId: input.userId,
+      requestId,
+      sessionId: input.sessionId,
+      traceId: span.spanContext().traceId,
+      source: 'audio.speech',
+      operationKind: 'tts',
+      provider: routeCtx.provider,
+      stream: false,
       model: requestModel,
       status: response.status,
       durationMs,

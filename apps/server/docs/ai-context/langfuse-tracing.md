@@ -23,6 +23,7 @@ Grafana 栈（Prometheus/Tempo/Loki）已经管好 ops 聚合层，继续不动�
 边界划分：
 
 - Grafana 栈：ops 指标，不动。
+- Postgres `llm_request_log`：可聚合请求账本，记录 userId、requestId、sessionId、traceId、source、operationKind、provider、reason、stream、model、status、duration、tokens、flux；不存正文。
 - Langfuse：逐条 prompt trace + 正文 + eval + user/session 成本归因。
 
 ## 选型：Langfuse v5 = OpenTelemetry SpanProcessor

@@ -272,6 +272,9 @@ describe('audio-speech-ws route', () => {
     expect(deps.requestLogService.logRequest).toHaveBeenCalledTimes(1)
     expect((deps.requestLogService.logRequest.mock.calls[0] as any[])[0]).toMatchObject({
       userId: 'user-123',
+      source: 'audio.speech.ws',
+      operationKind: 'tts_stream',
+      stream: true,
       model: 'volcengine/seed-tts-2.0',
       status: 200,
       fluxConsumed: 1,

@@ -32,6 +32,14 @@ export interface OperationMetricsInput extends UsageInfo {
 
 export interface RequestLogInput extends UsageInfo {
   userId: string
+  requestId?: string
+  sessionId?: string
+  traceId?: string
+  source?: string
+  operationKind?: string
+  provider?: string
+  reason?: string
+  stream?: boolean
   model: string
   status: number
   durationMs: number

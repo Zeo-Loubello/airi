@@ -9,7 +9,7 @@
 - **`user_flux`** — 用户余额快照（单行/用户）
 - **`flux_transaction`** — append-only 账务流水（type: credit / debit / initial / promo, amount, balanceBefore, balanceAfter, requestId, metadata）
   - partial unique index `(userId, requestId) WHERE requestId IS NOT NULL`，DB 层幂等防重
-- **`llm_request_log`** — 每个 LLM/TTS 请求的可观测记录（model / status / duration / fluxConsumed / token 用量）
+- **`llm_request_log`** — 每个 LLM/TTS 请求的可观测账本（userId / requestId / sessionId / traceId / source / operationKind / provider / reason / stream / model / status / duration / fluxConsumed / token 用量）
 
 ### debitFlux 链路
 
@@ -35,9 +35,11 @@ Stripe 路径靠 `stripe_checkout_session.fluxCredited` / `stripe_invoice.fluxCr
 
 ### LLM 请求日志
 
-OpenAI route (`routes/openai/v1/index.ts`) 在 `consumeFluxForLLM` 完成后调用 `requestLogService.logRequest(...)` 同步写 `llm_request_log`。失败被记为 warn 日志，不阻断已经返回给用户的响应（流式响应已发出，错误兜不回来；非流式情况下 debit 已扣，request log 丢失也只是观测层面的损失）。
+OpenAI route (`routes/openai/v1/index.ts`) 和 TTS gateway 在请求完成或失败时调用 `requestLogService.logRequest(...)` 写 `llm_request_log`。失败被记为 warn 日志，不阻断已经返回给用户的响应（流式响应已发出，错误兜不回来；非流式情况下 debit 已扣，request log 丢失也只是观测层面的损失）。
 
-`llm_request_log` 没有 FK，没有二级索引，单纯追加；写入成本可以忽略。
+`llm_request_log` 没有 FK，保留裸 `userId` 以避免高并发写路径被用户表约束拖住。表保持 append-only，只给实际查询路径建索引：按 `(userId, createdAt)` 查用户成本/用量，按 `createdAt` 查全局趋势，按 `requestId` 查幂等/账务关联，按 `traceId` 跳转 Tempo/Langfuse。
+
+这张表不存 prompt、messages、completion output 或音频正文。正文级 LLM 调试、eval、prompt 对比仍属于 Langfuse；`llm_request_log` 只做可聚合的业务事实和账务关联。
 
 ### 进程角色
 

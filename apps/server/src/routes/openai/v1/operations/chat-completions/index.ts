@@ -101,7 +101,23 @@ export function chatCompletions(deps: V1RouteDeps): GatewayCallback<'chat.comple
         userId: input.userId,
         sessionId: input.sessionId,
       }).fail('Router exhausted or unknown model')
-      telemetry.recordMetrics({ model: requestModel, status: 502, type: 'chat', provider: routeCtx.provider, durationMs: Date.now() - startedAt, fluxConsumed: 0 })
+      const failedDurationMs = Date.now() - startedAt
+      telemetry.recordMetrics({ model: requestModel, status: 502, type: 'chat', provider: routeCtx.provider, durationMs: failedDurationMs, fluxConsumed: 0 })
+      telemetry.recordRequestLog({
+        userId: input.userId,
+        requestId,
+        sessionId: input.sessionId,
+        traceId: span.spanContext().traceId,
+        source: 'openai.chat.completions',
+        operationKind: 'chat',
+        provider: routeCtx.provider,
+        reason: 'router_exhausted',
+        stream,
+        model: requestModel,
+        status: 502,
+        durationMs: failedDurationMs,
+        fluxConsumed: 0,
+      })
       void deps.productEventService.track({
         userId: input.userId,
         feature: 'gen_ai_chat',
@@ -112,7 +128,7 @@ export function chatCompletions(deps: V1RouteDeps): GatewayCallback<'chat.comple
         provider: routeCtx.provider,
         reason: 'router_exhausted',
         metadata: {
-          duration_ms: Date.now() - startedAt,
+          duration_ms: failedDurationMs,
           stream,
         },
       })
@@ -141,6 +157,21 @@ export function chatCompletions(deps: V1RouteDeps): GatewayCallback<'chat.comple
       telemetry.failSpan(span, `Gateway ${response.status}`)
       generationTrace.fail(`Gateway ${response.status}`)
       telemetry.recordMetrics({ model: requestModel, status: response.status, type: 'chat', provider: routeCtx.provider, durationMs, fluxConsumed: 0 })
+      telemetry.recordRequestLog({
+        userId: input.userId,
+        requestId,
+        sessionId: input.sessionId,
+        traceId: span.spanContext().traceId,
+        source: 'openai.chat.completions',
+        operationKind: 'chat',
+        provider: routeCtx.provider,
+        reason: 'upstream_error',
+        stream,
+        model: requestModel,
+        status: response.status,
+        durationMs,
+        fluxConsumed: 0,
+      })
       void deps.productEventService.track({
         userId: input.userId,
         feature: 'gen_ai_chat',
@@ -185,9 +216,9 @@ export function chatCompletions(deps: V1RouteDeps): GatewayCallback<'chat.comple
         generationTrace,
         span,
         startedAt,
-        durationMs,
         requestId,
         userId: input.userId,
+        sessionId: input.sessionId,
         requestModel,
         routeCtxProvider: routeCtx.provider,
         billing,
@@ -205,6 +236,7 @@ export function chatCompletions(deps: V1RouteDeps): GatewayCallback<'chat.comple
       durationMs,
       requestId,
       userId: input.userId,
+      sessionId: input.sessionId,
       requestModel,
       routeCtxProvider: routeCtx.provider,
       billing,
@@ -221,9 +253,9 @@ function streamChatCompletion(input: {
   generationTrace: ReturnType<V1RouteDeps['llmTracing']['startChatGeneration']>
   span: Parameters<RouteTelemetry['endSpan']>[0]
   startedAt: number
-  durationMs: number
   requestId: string
   userId: string
+  sessionId?: string
   requestModel: string
   routeCtxProvider: string
   billing: ChatBilling
@@ -294,7 +326,23 @@ function streamChatCompletion(input: {
       if (streamInterrupted) {
         input.telemetry.endSpan(input.span)
         input.generationTrace.fail('Gateway stream interrupted')
-        input.telemetry.recordMetrics({ model: input.requestModel, status: input.response.status, type: 'chat', provider: input.routeCtxProvider, durationMs: input.durationMs, fluxConsumed: 0 })
+        const finalDurationMs = Date.now() - input.startedAt
+        input.telemetry.recordMetrics({ model: input.requestModel, status: input.response.status, type: 'chat', provider: input.routeCtxProvider, durationMs: finalDurationMs, fluxConsumed: 0 })
+        input.telemetry.recordRequestLog({
+          userId: input.userId,
+          requestId: input.requestId,
+          sessionId: input.sessionId,
+          traceId: input.span.spanContext().traceId,
+          source: 'openai.chat.completions',
+          operationKind: 'chat',
+          provider: input.routeCtxProvider,
+          reason: 'stream_interrupted',
+          stream: true,
+          model: input.requestModel,
+          status: input.response.status,
+          durationMs: finalDurationMs,
+          fluxConsumed: 0,
+        })
         void input.deps.productEventService.track({
           userId: input.userId,
           feature: 'gen_ai_chat',
@@ -306,7 +354,7 @@ function streamChatCompletion(input: {
           reason: 'stream_interrupted',
           metadata: {
             http_status: input.response.status,
-            duration_ms: input.durationMs,
+            duration_ms: finalDurationMs,
             stream: true,
           },
         })
@@ -331,6 +379,7 @@ function streamChatCompletion(input: {
         catch (err) { input.logger.withError(err).warn('Failed to extract usage from stream, falling back to flat rate') }
 
         const fluxConsumed = input.billing.priceChatUsage(usage, input.billingPolicy)
+        const finalDurationMs = Date.now() - input.startedAt
 
         input.telemetry.recordUsageOnSpan(input.span, { ...usage, fluxConsumed })
         input.telemetry.endSpan(input.span)
@@ -341,7 +390,7 @@ function streamChatCompletion(input: {
           completionTokens: usage.completionTokens,
           fluxConsumed,
         })
-        input.telemetry.recordMetrics({ model: input.requestModel, status: input.response.status, type: 'chat', provider: input.routeCtxProvider, durationMs: input.durationMs, fluxConsumed, ...usage })
+        input.telemetry.recordMetrics({ model: input.requestModel, status: input.response.status, type: 'chat', provider: input.routeCtxProvider, durationMs: finalDurationMs, fluxConsumed, ...usage })
 
         // Debit flux via DB transaction (source of truth)
         // NOTICE: streaming response is already sent, so we cannot reject on failure.
@@ -375,9 +424,16 @@ function streamChatCompletion(input: {
 
         input.telemetry.recordRequestLog({
           userId: input.userId,
+          requestId: input.requestId,
+          sessionId: input.sessionId,
+          traceId: input.span.spanContext().traceId,
+          source: 'openai.chat.completions',
+          operationKind: 'chat',
+          provider: input.routeCtxProvider,
+          stream: true,
           model: input.requestModel,
           status: input.response.status,
-          durationMs: input.durationMs,
+          durationMs: finalDurationMs,
           fluxConsumed: actualCharged,
           promptTokens: usage.promptTokens,
           completionTokens: usage.completionTokens,
@@ -392,7 +448,7 @@ function streamChatCompletion(input: {
           provider: input.routeCtxProvider,
           metadata: {
             http_status: input.response.status,
-            duration_ms: input.durationMs,
+            duration_ms: finalDurationMs,
             prompt_tokens: usage.promptTokens ?? 0,
             completion_tokens: usage.completionTokens ?? 0,
             flux_consumed: actualCharged,
@@ -406,7 +462,7 @@ function streamChatCompletion(input: {
           properties: {
             model: input.requestModel,
             http_status: input.response.status,
-            duration_ms: input.durationMs,
+            duration_ms: finalDurationMs,
             prompt_tokens: usage.promptTokens ?? 0,
             completion_tokens: usage.completionTokens ?? 0,
             flux_consumed: actualCharged,
@@ -420,7 +476,7 @@ function streamChatCompletion(input: {
           userId: input.userId,
           model: input.requestModel,
           status: input.response.status,
-          durationMs: input.durationMs,
+          durationMs: finalDurationMs,
           promptTokens: usage.promptTokens,
           completionTokens: usage.completionTokens,
           fluxConsumed: actualCharged,
@@ -444,6 +500,7 @@ async function completeNonStreamingChat(input: {
   durationMs: number
   requestId: string
   userId: string
+  sessionId?: string
   requestModel: string
   routeCtxProvider: string
   billing: ChatBilling
@@ -463,6 +520,21 @@ async function completeNonStreamingChat(input: {
     input.telemetry.failSpan(input.span, 'Failed to parse upstream response body')
     input.generationTrace.fail('Failed to parse upstream response body')
     input.telemetry.recordMetrics({ model: input.requestModel, status: input.response.status, type: 'chat', provider: input.routeCtxProvider, durationMs: input.durationMs, fluxConsumed: 0 })
+    input.telemetry.recordRequestLog({
+      userId: input.userId,
+      requestId: input.requestId,
+      sessionId: input.sessionId,
+      traceId: input.span.spanContext().traceId,
+      source: 'openai.chat.completions',
+      operationKind: 'chat',
+      provider: input.routeCtxProvider,
+      reason: 'malformed_upstream_response',
+      stream: false,
+      model: input.requestModel,
+      status: input.response.status,
+      durationMs: input.durationMs,
+      fluxConsumed: 0,
+    })
     void input.deps.productEventService.track({
       userId: input.userId,
       feature: 'gen_ai_chat',
@@ -509,6 +581,13 @@ async function completeNonStreamingChat(input: {
 
   input.telemetry.recordRequestLog({
     userId: input.userId,
+    requestId: input.requestId,
+    sessionId: input.sessionId,
+    traceId: input.span.spanContext().traceId,
+    source: 'openai.chat.completions',
+    operationKind: 'chat',
+    provider: input.routeCtxProvider,
+    stream: false,
     model: input.requestModel,
     status: input.response.status,
     durationMs: input.durationMs,

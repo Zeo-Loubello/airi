@@ -68,6 +68,15 @@ OTel SDK 在导出到 Prometheus 时做两件事：
 
 > **Prometheus 只看事件量，不看独立用户**：`airi.product.events` 的 labels 必须保持低基数，不能加 `user_id`、`session_id`、request id、raw error message 或 prompt。要回答"每个功能有多少独立用户"，查 Postgres `product_events`：`count(distinct user_id)`。
 
+## DB-backed Analytics
+
+| Table | 用途 | 可关联字段 | 明确不存 |
+|---|---|---|---|
+| `product_events` | 功能事件、漏斗、独立用户数 | `user_id`、`feature`、`action`、`status`、`source`、`provider`、`model`、`reason` | prompt / completion / raw error |
+| `llm_request_log` | LLM/TTS 请求账本、用户成本、失败归因、trace 跳转 | `user_id`、`request_id`、`session_id`、`trace_id`、`source`、`operation_kind`、`provider`、`reason`、`stream`、`model`、`status` | messages / prompt / completion / audio |
+
+`llm_request_log` 不能替代 Langfuse：它回答“谁用了什么、耗了多少、为什么失败、去哪个 trace 查”，Langfuse 回答“这次模型具体看到了什么、输出了什么、怎么评测”。
+
 ## Revenue & Billing
 
 ### Stripe lifecycle

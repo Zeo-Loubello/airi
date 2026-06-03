@@ -79,6 +79,8 @@ export function createSessionState(userId: string, opts: AudioSpeechWsHandlersOp
   let billed = false
   let totalInputChars = 0
   let modelLabel = STREAM_MODEL_LABEL_FALLBACK
+  let provider = 'unknown'
+  let requestLogged = false
   /**
    * Frames the client sent before the upstream finished dialing. Buffered to
    * avoid silently dropping the `start` frame; flushed in arrival order once
@@ -154,6 +156,7 @@ export function createSessionState(userId: string, opts: AudioSpeechWsHandlersOp
     }
 
     const upstreamURL = upstreamConfig.baseURL
+    provider = resolveProvider(upstreamURL)
     span.setAttribute(AIRI_ATTR_GEN_AI_GATEWAY_UPSTREAM_URL, upstreamURL)
     span.setAttribute(AIRI_ATTR_GEN_AI_GATEWAY_KEY_ID, entry.id)
 
@@ -200,6 +203,7 @@ export function createSessionState(userId: string, opts: AudioSpeechWsHandlersOp
       log.withError(err).withFields({ userId }).warn('upstream ws error')
       span.recordException(err)
       span.setStatus({ code: SpanStatusCode.ERROR, message: err.message })
+      void writeFailureRequestLog(1011, 'upstream_error')
       void opts.productEventService.track({
         userId,
         feature: 'tts',
@@ -207,6 +211,7 @@ export function createSessionState(userId: string, opts: AudioSpeechWsHandlersOp
         status: 'failed',
         source: 'audio.speech.ws',
         model: modelLabel,
+        provider,
         reason: 'upstream_error',
         metadata: {
           duration_ms: Date.now() - startedAt,
@@ -394,11 +399,18 @@ export function createSessionState(userId: string, opts: AudioSpeechWsHandlersOp
     try {
       await opts.requestLogService.logRequest({
         userId,
+        requestId,
+        traceId: span.spanContext().traceId,
+        source: 'audio.speech.ws',
+        operationKind: 'tts_stream',
+        provider,
+        stream: true,
         model: modelLabel,
         status: 200,
         durationMs,
         fluxConsumed,
       })
+      requestLogged = true
     }
     catch (err) {
       log.withError(err).warn('failed to write request log for streaming tts')
@@ -411,6 +423,7 @@ export function createSessionState(userId: string, opts: AudioSpeechWsHandlersOp
       status: 'succeeded',
       source: 'audio.speech.ws',
       model: modelLabel,
+      provider,
       metadata: {
         input_chars: units,
         duration_ms: durationMs,
@@ -440,6 +453,7 @@ export function createSessionState(userId: string, opts: AudioSpeechWsHandlersOp
     if (closed)
       return
     span.setStatus({ code: SpanStatusCode.ERROR, message: reason })
+    void writeFailureRequestLog(code, reason)
     void opts.productEventService.track({
       userId,
       feature: 'tts',
@@ -447,6 +461,7 @@ export function createSessionState(userId: string, opts: AudioSpeechWsHandlersOp
       status: 'failed',
       source: 'audio.speech.ws',
       model: modelLabel,
+      provider,
       reason,
       metadata: {
         close_code: code,
@@ -467,10 +482,44 @@ export function createSessionState(userId: string, opts: AudioSpeechWsHandlersOp
     span.end()
   }
 
+  async function writeFailureRequestLog(status: number, reason: string) {
+    if (requestLogged)
+      return
+    requestLogged = true
+    try {
+      await opts.requestLogService.logRequest({
+        userId,
+        requestId,
+        traceId: span.spanContext().traceId,
+        source: 'audio.speech.ws',
+        operationKind: 'tts_stream',
+        provider,
+        reason,
+        stream: true,
+        model: modelLabel,
+        status,
+        durationMs: Date.now() - startedAt,
+        fluxConsumed: 0,
+      })
+    }
+    catch (err) {
+      log.withError(err).warn('failed to write failed request log for streaming tts')
+    }
+  }
+
   return {
     attachClient,
     dialUpstream,
     handleClientMessage,
     handleClientClose,
+  }
+}
+
+function resolveProvider(upstreamURL: string): string {
+  try {
+    return new URL(upstreamURL).hostname || 'unknown'
+  }
+  catch {
+    return 'unknown'
   }
 }

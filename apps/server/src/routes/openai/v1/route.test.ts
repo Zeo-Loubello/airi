@@ -550,6 +550,9 @@ describe('v1CompletionsRoutes', () => {
       expect(requestLogService.logRequest).toHaveBeenCalledWith(
         expect.objectContaining({
           userId: 'user-1',
+          source: 'openai.chat.completions',
+          operationKind: 'chat',
+          stream: false,
           model: 'gpt-4',
           status: 200,
           fluxConsumed: 1,
@@ -557,7 +560,7 @@ describe('v1CompletionsRoutes', () => {
       )
     })
 
-    it('should abort downstream stream and skip billing when upstream stream fails mid-response', async () => {
+    it('should abort downstream stream, skip billing, and log failure when upstream stream fails mid-response', async () => {
       const streamFailure = new Error('upstream stream failed')
       let chunkSent = false
 
@@ -595,7 +598,18 @@ describe('v1CompletionsRoutes', () => {
       await Promise.resolve()
 
       expect(billingService.consumeFluxForLLM).not.toHaveBeenCalled()
-      expect(requestLogService.logRequest).not.toHaveBeenCalled()
+      expect(requestLogService.logRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'user-1',
+          source: 'openai.chat.completions',
+          operationKind: 'chat',
+          reason: 'stream_interrupted',
+          stream: true,
+          model: 'openai/gpt-5-mini',
+          status: 200,
+          fluxConsumed: 0,
+        }),
+      )
     })
   })
 
