@@ -26,6 +26,7 @@ export async function createSparkCommandTool(options: CreateSparkCommandToolOpti
   // like Azure that reject some `anyOf` nullable forms and strict-object optional-field shapes.
   const parameters = normalizeNullableAnyOf(await toJsonSchema(sparkCommandToolSchema) as any)
 
+  console.warn('SCHEMA:', JSON.stringify(parameters, null, 2)) // ADD THIS
   return [
     rawTool({
       name: 'builtIn_emitSparkCommand',
