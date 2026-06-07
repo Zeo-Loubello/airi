@@ -206,6 +206,24 @@ export function normalizeNullableAnyOf(schema: JsonSchema): JsonSchema {
   if (next.anyOf) {
     next.anyOf = next.anyOf.map(value => isJsonSchema(value) ? normalizeNullableAnyOf(value) : value)
 
+    // Flatten redundant anyOf wrappers: { anyOf: [...] } with no other keys → inline variants
+    next.anyOf = next.anyOf.flatMap((value) => {
+      if (isJsonSchema(value) && value.anyOf && Object.keys(value).length === 1)
+        return value.anyOf.filter(isJsonSchema)
+      return [value]
+    })
+
+    // Groq: patch object variants missing properties
+    next.anyOf = next.anyOf.map((value) => {
+      if (!isJsonSchema(value))
+        return value
+      const isObjectVariant = value.type === 'object'
+        || (value.type === undefined && !value.const && !value.enum && !value.items && !value.anyOf && !value.oneOf)
+      if (isObjectVariant && !value.properties)
+        return { ...value, properties: {}, additionalProperties: false }
+      return value
+    })
+
     const normalizedEntries = next.anyOf.filter(isJsonSchema)
     const primitiveTypes = normalizedEntries
       .map(entry => entry.type)
